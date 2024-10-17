@@ -228,15 +228,15 @@ pipeline {
         githubPush()
     }
     stages {
-        stage('Check Branch') {
+        stage('Debug') {
             steps {
-                script {
-                    if (env.GIT_BRANCH != 'origin/main') {
-                        echo "Not the main branch. Exiting the pipeline."
-                        currentBuild.result = 'ABORTED'
-                        error("Stopping execution because branch is not main")
-                    }
-                }
+                echo "Build Cause: ${currentBuild.getBuildCauses()}"
+            }
+        }
+        stage('Build Trigger for Main Branch') {
+            steps {
+                git url: "https://github.com/wellcheck-AI/llm_AnswerGen.git",
+                branch: "main"
             }
         }
         stage('Clone or Pull repository') {
@@ -319,6 +319,10 @@ pipeline {
         aborted {
             echo 'Pipeline was aborted'
         }
+        always {
+            cleanWs()
+            echo 'Workspace cleaned.'
+        }
     }
 }
 ```
@@ -332,20 +336,27 @@ triggers {
     githubPush()
 }
 ```
- 푸시 이벤트의 브랜치가 무엇인지 확인한 후, main 브랜치가 아닌 경우 프로세스를 종료합니다.
- 빌드 상태를 중단으로 변경하고, error를 반환해 중단합니다.
+
+빌드 트리거가 어디에서, 누구에 의해 발생한 것인지 출력합니다.
 ```
-    stage('Check Branch') {
-        steps {
-            script {
-                if (env.GIT_BRANCH != 'origin/main') {
-                    echo "Not the main branch. Exiting the pipeline."
-                    currentBuild.result = 'ABORTED'
-                    error("Stopping execution because branch is not main")
-                }
-            }
-        }
+stage('Debug') {
+    steps {
+        echo "Build Cause: ${currentBuild.getBuildCauses()}"
     }
+}
+```
+
+Jenkins가 main 브랜치의 최신 코드를 GitHub 저장소에서 가져오는 코드입니다. 해당 파이프라인에서는 main branch에 대한 트리거를 설정하는 용도로 사용하고 있습니다. 이 코드로 이제 빌드 트리거는 main 브랜치 변경 시에만 발생합니다.
+**이 단계를 생략하면 파이프라인 트리거가 되지 않습니다.**
+
+코드는 Jenkins 기본 workspace에 clone됩니다.(파이프라인 마지막에 workspace 정리를 통해 관리되고 있습니다.)
+```
+stage('Build Trigger for Main Branch') {
+    steps {
+        git url: "https://github.com/wellcheck-AI/llm_AnswerGen.git",
+        branch: "main"
+    }
+}
 ```
 
 Github 레포지토리로부터 코드를 가져오는 과정입니다
@@ -366,30 +377,30 @@ EC2에 수동으로 Clone 하거나 Jenkins pipeline을 빌드했을 때 모두 
 하지만 Jenkins pipeline로 빌드로 시작하는 경우 현재 브랜치가 원격 브랜치와 연결되어 있지 않아 `git pull` 만 사용하는 것은 불가하기 때문에 브랜치명을 명시해 원격지에서 코드를 받아옵니다.
 
 ```
-   stage('Clone or Pull repository') {
-        steps {
-            script {
-                sh
-                '''
-                #!/bin/bash
-                cd /home/ubuntu
-                if [ -d ".git" ]; then
-                    echo "Repository exists, pulling latest changes from main branch..."
-                    git config --global --add safe.directory /home/ubuntu
-                    git checkout main
-                    git pull origin main
-                else
-                    echo "Repository does not exist, cloning main branch..."
-                    git config --global --add safe.directory /home/ubuntu
-                    git config --global init.defaultBranch main
-                    git init
-                    git remote add origin https://github.com/wellcheck-AI/llm_AnswerGen.git
-                    git pull origin main
-                fi
-                '''
-            }
+stage('Clone or Pull repository') {
+    steps {
+        script {
+            sh
+            '''
+            #!/bin/bash
+            cd /home/ubuntu
+            if [ -d ".git" ]; then
+                echo "Repository exists, pulling latest changes from main branch..."
+                git config --global --add safe.directory /home/ubuntu
+                git checkout main
+                git pull origin main
+            else
+                echo "Repository does not exist, cloning main branch..."
+                git config --global --add safe.directory /home/ubuntu
+                git config --global init.defaultBranch main
+                git init
+                git remote add origin https://github.com/wellcheck-AI/llm_AnswerGen.git
+                git pull origin main
+            fi
+            '''
         }
     }
+}
 ```
 
 가상환경을 활성화하는 과정입니다.
@@ -462,23 +473,32 @@ stage('Restart Flask App') {
 
 ```
 
-파이프라인 전 과정의 성공, 실패, 중단 상태를 관리합니다.
+post 블록은 파이프라인의 마지막에 실행되는 후처리 단계입니다.<br>
+현재, 파이프라인 전 과정의 `성공`, `실패`, `중단`, `항상` 상태에 따라 관리하고 있습니다.
+
+작업 공간 정리(cleanWs()) 기능을 통해 임시 파일과 빌드 산출물을 매번 제거합니다. 이 정리 작업을 통해 불필요한 메모리 점유를 방지하고 시스템 자원을 효율적으로 관리하고 있습니다.
  
 ```
 post {
-     success {
-         echo 'Pipeline completed successfully!'
-     }
-     failure {
-         echo '>>>>>>>>>>>>>Pipeline failed.<<<<<<<<<<<<<'
-     }
-     aborted {
-         echo 'Pipeline was aborted'
-     }
-}
+        success {
+            echo 'Pipeline completed successfully!'
+        }
+        failure {
+            echo '>>>>>>>>>>>>>Pipeline failed.<<<<<<<<<<<<<'
+        }
+        aborted {
+            echo 'Pipeline was aborted'
+        }
+        always {
+            cleanWs()
+            echo 'Workspace cleaned.'
+        }
+    }
 ```
 
 ### 7. 정리 및 고도화 사항
 **빌드 결과 알림** - 파이프라인 프로세스 완료 후 해당 진행 상황은 오직 Jenkins 콘솔 출력에서만 확인할 수 있습니다. SMTP를 활용하여 이메일을 전송하거나, Slack API를 활용하여 메세지를 전송한다면 진행상황을 더욱 수월하게 파악할 수 있을 것입니다.
 
 **프로세스 PID 파일로 관리** - 현재 Flask 앱의 프로세스를 실행한 명령어 기반으로 찾고 있습니다. 더 명확하게 프로세스를 종료하는 방식으로 PID 파일을 사용할 수 있습니다. 앱을 실행할 때 PID 파일을 생성하고, 종료 시 해당 파일을 참조하여 프로세스를 종료하는 방법입니다.
+
+**Generic Webhook Trigger 라이브러리 활용** - 현재 구축한 파이프라인은 라이브러리 의존성이 낮아 유지보수성과 안정성이 높습니다. 이러한 기반 위에 Generic Webhook Trigger 라이브러리를 활용하여 파이프라인의 유연성과 자동화를 더욱 개선할 수 있습니다.
